@@ -1,9 +1,12 @@
-"""Консольный анализ одной шахматной партии."""
 import argparse
+import shutil
 from pathlib import Path
 
 import chess
+import chess.engine
 import chess.pgn
+
+from analysis_engine import analyze
 
 
 def load_game(path):
@@ -13,6 +16,11 @@ def load_game(path):
         raise ValueError("Проверьте PGN: нужны корректные ходы одной партии.")
     if type(game.board()) is not chess.Board or not game.board().is_valid():
         raise ValueError("Нужна корректная позиция обычных шахмат.")
+    board = game.board()
+    for move in game.mainline_moves():
+        if not move or board.is_game_over():
+            raise ValueError("Недопустимый ход в записи.")
+        board.push(move)
     return game
 
 
@@ -44,11 +52,30 @@ def summary(game):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pgn", type=Path, help="Файл партии в UTF-8")
+    parser.add_argument("--engine", help="Путь к Stockfish или сборке .js для Node")
+    parser.add_argument("--depth", type=int, default=10, help="Глубина поиска (1–30)")
+    parser.add_argument("--basic", action="store_true", help="Без движка")
+    parser.add_argument("-o", "--output", type=Path, help="Сохранить отчёт в новый TXT")
     args = parser.parse_args()
+    if not 1 <= args.depth <= 30:
+        parser.error("Глубина должна быть от 1 до 30.")
     try:
         game = load_game(args.pgn)
-        print("\n".join(summary(game)))
-    except (OSError, ValueError) as error:
+        lines = summary(game)
+        path = args.engine or shutil.which("stockfish")
+        if path and not args.basic:
+            command = ["node", path] if path.endswith(".js") else path
+            with chess.engine.SimpleEngine.popen_uci(command) as engine:
+                lines.extend(analyze(game, engine, args.depth))
+        else:
+            lines.append("Без движка. Оценка ошибок и точность недоступны.")
+            lines.append("Совет: перед каждым шахом найдите все ответы защищающейся стороны.")
+        report = "\n".join(lines)
+        print(report)
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as file:
+                print(report, file=file)
+    except (OSError, ValueError, chess.engine.EngineError, TimeoutError) as error:
         parser.error(str(error))
 
 
